@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    if: github.repository_owner == 'PoSRP'
+    runs-on: selfhosted-yocto
+    timeout-minutes: 600
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          fetch-tags: true
+
+
+      - name: Setup runner
+        uses: ./.github/actions/setup-runner
+        with:
+          git-crypt-key: ${{ secrets.GIT_CRYPT_KEY }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-endpoint-url: ${{ secrets.AWS_ENDPOINT_URL }}
+
+      - name: Build release image
+        id: build
+        run: |
+          docker compose run --rm -T \
+            -e MACHINE=orange-pi-zero3 \
+            -e BITBAKE_LOG=/workspace/build/bitbake-build.log \
+            build bash -c "
+              set -o pipefail
+              mkdir -p /workspace/build/conf &&
+              cp /workspace/conf/local.conf.sample /workspace/build/conf/local.conf &&
+              cp /workspace/conf/bblayers.conf.sample /workspace/build/conf/bblayers.conf &&
+              source /workspace/openembedded-core/oe-init-build-env /workspace/build >/dev/null &&
+              export PATH=/workspace/scripts:\$PATH &&
+              bitbake core-image-posrp 2>&1 | python3 /workspace/.github/scripts/bb-filter.py"
+
+      - name: Upload bitbake log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bitbake-build-release.log
+          path: build/bitbake-build.log
+
+      - name: Verify release artifacts exist
+        id: verify
+        run: |
+          deploy="build/tmp/deploy/images/orange-pi-zero3"
+          missing=0
+          for ext in sdimg sdimg.bmap mender; do
+            f="${deploy}/core-image-posrp-orange-pi-zero3.${ext}"
+            if [ -f "$f" ]; then
+              echo "OK   $f ($(stat -c%s "$f") bytes)"
+            else
+              echo "MISS $f"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ]
+
+      - name: Publish mender artifact
+        env:
+          MENDER_TOKEN: ${{ secrets.MENDER_TOKEN }}
+        run: |
+          artifact="build/tmp/deploy/images/orange-pi-zero3/core-image-posrp-orange-pi-zero3.mender"
+          curl --fail-with-body -sS -X POST \
+            "https://eu.hosted.mender.io/api/management/v1/deployments/artifacts" \
+            -H "Authorization: Bearer ${MENDER_TOKEN}" \
+            -F "artifact=@${artifact};type=application/octet-stream"
+
+      - name: Push caches to S3
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: ./.github/actions/push-caches

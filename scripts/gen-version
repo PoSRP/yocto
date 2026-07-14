@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+
+# Compute the distro version from git state, print as a bitbake include line.
+
+set -euo pipefail
+
+REPO="${REPO:-/workspace}"
+GIT=(git -c 'safe.directory=*' -C "$REPO")
+
+if ! described=$("${GIT[@]}" describe --tags --abbrev=8 \
+    --match 'v[0-9]*.[0-9]*.[0-9]*' 2>&1); then
+    echo "gen-version: git describe failed in $REPO:" >&2
+    printf '  %s\n' "$described" >&2
+    echo "gen-version: check that this is a git repo and that tags are fetched" >&2
+    echo "gen-version: (actions/checkout needs fetch-depth: 0 and fetch-tags: true)" >&2
+    exit 1
+fi
+
+if [[ "$described" == *-g* ]]; then
+    tag_part="${described%-g*}"
+    sha="${described##*-g}"
+    version="${tag_part#v}-$sha"
+else
+    version="${described#v}"
+fi
+
+if [[ -n "$("${GIT[@]}" status --porcelain 2>/dev/null)" ]]; then
+    version="${version}-dirty"
+fi
+
+printf 'DISTRO_VERSION = "%s"\n' "$version"

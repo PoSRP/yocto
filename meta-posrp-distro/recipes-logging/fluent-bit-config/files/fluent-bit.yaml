@@ -1,0 +1,67 @@
+service:
+  log_level: info
+  flush: 5
+
+pipeline:
+  inputs:
+    - name: kmsg
+      tag: kernel
+
+    - name: mem
+      tag: mem
+      interval_sec: 60
+
+    - name: cpu
+      tag: cpu
+      interval_sec: 60
+
+    - name: disk
+      tag: disk
+      interval_sec: 60
+
+    - name: systemd
+      tag: mender-authd
+      systemd_filter: _SYSTEMD_UNIT=mender-authd.service
+      read_from_tail: false
+
+    - name: systemd
+      tag: mender-updated
+      systemd_filter: _SYSTEMD_UNIT=mender-updated.service
+      read_from_tail: false
+
+  outputs:
+    - name: file
+      match: kernel
+      path: /data/log
+      file: kernel.log
+      format: plain
+
+    - name: file
+      match: mem
+      path: /data/log
+      file: mem.log
+      format: plain
+
+    - name: file
+      match: cpu
+      path: /data/log
+      file: cpu.log
+      format: plain
+
+    - name: file
+      match: disk
+      path: /data/log
+      file: disk.log
+      format: plain
+
+    - name: file
+      match: mender-authd
+      path: /data/log
+      file: mender-authd.log
+      format: plain
+
+    - name: file
+      match: mender-updated
+      path: /data/log
+      file: mender-updated.log
+      format: plain

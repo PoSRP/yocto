@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+
+# bitbake wrapper: refresh the distro version include, then exec real bitbake.
+
+set -euo pipefail
+
+/workspace/scripts/gen-version >"${BUILDDIR}/conf/auto-version.inc.tmp"
+mv "${BUILDDIR}/conf/auto-version.inc.tmp" "${BUILDDIR}/conf/auto-version.inc"
+
+exec /workspace/bitbake/bin/bitbake "$@"

@@ -1,0 +1,36 @@
+#!/bin/sh
+set -ue
+
+echo "hostname=$(hostname)"
+
+# Hardware serial -- probe sources in priority order
+serial=
+
+# 1. DT serial-number node (U-Boot writes Allwinner SID here on real hardware)
+if [ -r /sys/firmware/devicetree/base/serial-number ]; then
+    serial=$(tr -d '\0' < /sys/firmware/devicetree/base/serial-number)
+fi
+
+# 2. Allwinner SID via NVMEM (fallback if bootloader didn't populate DT)
+if [ -z "$serial" ]; then
+    for sid in /sys/bus/nvmem/devices/sunxi-sid*/nvmem; do
+        [ -r "$sid" ] || continue
+        serial=$(od -A n -t x1 "$sid" | tr -d ' \n')
+        break
+    done
+fi
+
+# 3. /proc/cpuinfo Serial (some ARM kernels expose it here)
+if [ -z "$serial" ]; then
+    serial=$(awk '/^Serial[[:space:]]*:/{print $NF}' /proc/cpuinfo)
+    [ "$serial" = "0000000000000000" ] && serial=
+fi
+
+# 4. UUID baked into the rootfs at build time (QEMU targets via core-image-posrp.bb).
+if [ -z "$serial" ] && [ -r /etc/mender/machine-uuid ]; then
+    serial=$(cat /etc/mender/machine-uuid)
+fi
+
+if [ -n "$serial" ]; then
+    echo "hardware_id=$serial"
+fi

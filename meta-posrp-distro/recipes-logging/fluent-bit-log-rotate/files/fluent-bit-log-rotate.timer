@@ -1,0 +1,9 @@
+[Unit]
+Description=Rotate and trim Fluent Bit log files periodically
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+
+[Install]
+WantedBy=timers.target

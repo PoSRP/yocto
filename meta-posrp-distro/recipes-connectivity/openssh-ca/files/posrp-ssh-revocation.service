@@ -1,0 +1,18 @@
+[Unit]
+Description=Ensure SSH key revocation list exists at /data/persist/ssh_revoked_keys
+# Must run before sshd.socket, which is pulled in by sockets.target. Default
+# service dependencies put us After=basic.target -> sockets.target, which
+# creates an ordering cycle. Drop them and place ourselves early.
+DefaultDependencies=no
+RequiresMountsFor=/data
+After=local-fs.target
+Before=sockets.target sshd.service ssh.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/posrp-ssh-revocation
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target

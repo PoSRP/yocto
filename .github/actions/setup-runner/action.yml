@@ -1,0 +1,69 @@
+name: Setup Yocto build runner
+description: >
+  Install apt deps, ensure locale, unlock git-crypt, bake AWS creds into the
+  Dockerfile, build the container image, and normalize the workspace so the
+  Yocto build inside the container can start.
+
+inputs:
+  git-crypt-key:
+    required: true
+  aws-access-key-id:
+    required: true
+  aws-secret-access-key:
+    required: true
+  aws-endpoint-url:
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install things from apt
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y \
+          docker.io \
+          docker-compose-v2 \
+          git-crypt \
+          locales
+
+    - name: Ensure the en_US.UTF-8 locale
+      shell: bash
+      run: |
+        sudo locale-gen en_US.UTF-8
+        sudo update-locale LANG=en_US.UTF-8
+
+    - name: Unlock git-crypt
+      shell: bash
+      run: |
+        echo "${{ inputs.git-crypt-key }}" | base64 -d | git-crypt unlock -
+
+    - name: Bake AWS configuration into Dockerfile (CI only)
+      shell: bash
+      run: |
+        cat >> Dockerfile << 'OUTER'
+
+        RUN <<'AWSSETUP'
+        mkdir -p /home/ubuntu/.aws
+        cat > /home/ubuntu/.aws/credentials << 'CREDS'
+        [default]
+        aws_access_key_id = ${{ inputs.aws-access-key-id }}
+        aws_secret_access_key = ${{ inputs.aws-secret-access-key }}
+        CREDS
+        cat > /home/ubuntu/.aws/config << 'CONF'
+        [default]
+        region = eu-central-1
+        endpoint_url = ${{ inputs.aws-endpoint-url }}
+        s3 =
+            addressing_style = path
+        CONF
+        AWSSETUP
+        OUTER
+
+    - name: Build Docker image
+      shell: bash
+      run: docker compose build
+
+    - name: Allow container writes to workspace
+      shell: bash
+      run: chmod a+w .

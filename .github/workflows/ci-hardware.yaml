@@ -1,0 +1,58 @@
+name: CI Hardware
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+
+jobs:
+  build:
+    if: github.repository_owner == 'PoSRP' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: selfhosted-yocto
+    timeout-minutes: 600
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Setup runner
+        uses: ./.github/actions/setup-runner
+        with:
+          git-crypt-key: ${{ secrets.GIT_CRYPT_KEY }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-endpoint-url: ${{ secrets.AWS_ENDPOINT_URL }}
+
+      - name: Build image
+        id: build
+        run: |
+          docker compose run --rm -T \
+            -e MACHINE=orange-pi-zero3 \
+            -e BITBAKE_LOG=/workspace/build/bitbake-build.log \
+            build bash -c "
+              set -o pipefail
+              mkdir -p /workspace/build/conf &&
+              cp /workspace/conf/local.conf.sample /workspace/build/conf/local.conf &&
+              cp /workspace/conf/bblayers.conf.sample /workspace/build/conf/bblayers.conf &&
+              source /workspace/openembedded-core/oe-init-build-env /workspace/build >/dev/null &&
+              export PATH=/workspace/scripts:\$PATH &&
+              bitbake core-image-posrp 2>&1 | python3 /workspace/.github/scripts/bb-filter.py"
+
+      - name: Upload bitbake log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bitbake-build-orange-pi-zero3.log
+          path: build/bitbake-build.log
+
+      - name: Push caches to S3
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: ./.github/actions/push-caches

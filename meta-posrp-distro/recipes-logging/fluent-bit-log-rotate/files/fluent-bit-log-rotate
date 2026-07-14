@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Rotate, compress, and trim Fluent Bit output files.
+set -euo pipefail
+
+CONFIG="${1:-/etc/fluent-bit/log-rotate.conf}"
+
+LOG_DIR=""
+STATE_DIR=""
+MAX_TOTAL_MB=0
+ROTATE_INTERVAL_HOURS=0
+SOURCES=()
+
+# shellcheck source=/dev/null
+. "$CONFIG"
+
+mkdir -p "$STATE_DIR"
+
+now_epoch=$(date +%s)
+now_stamp=$(date +%Y%m%d-%H%M)
+
+log() { printf 'INFO %s\n' "$*"; }
+
+state_path() { printf '%s/.%s.rotated' "$STATE_DIR" "$1"; }
+read_state() { local s; s=$(state_path "$1"); [[ -f "$s" ]] && cat "$s"; }
+write_state() { printf '%s\n' "$2" > "$(state_path "$1")"; }
+
+rotate_if_needed() {
+    local file="$1" max_mb="$2"
+    local path="$LOG_DIR/$file"
+
+    if [[ ! -s "$path" ]]; then
+        [[ -z "$(read_state "$file" || true)" ]] && write_state "$file" "$now_epoch"
+        # Explicit 0 - bare `return` inherits $? from the && line above, which is
+        # 1 whenever state already exists (the `[[ -z ]]` fails). Under set -e
+        # that non-zero function return trips the caller's for-loop and kills
+        # the script before trim_to_budget ever runs.
+        return 0
+    fi
+
+    local size_mb reason
+    size_mb=$(( $(stat -c %s "$path") / 1048576 ))
+
+    if (( size_mb >= max_mb )); then
+        reason="size ${size_mb}MB >= ${max_mb}MB"
+    else
+        local last age_hours
+        last=$(read_state "$file" || true)
+        if [[ -z "$last" ]]; then
+            write_state "$file" "$now_epoch"
+            return
+        fi
+        age_hours=$(( (now_epoch - last) / 3600 ))
+        (( age_hours < ROTATE_INTERVAL_HOURS )) && return
+        reason="age ${age_hours}h >= ${ROTATE_INTERVAL_HOURS}h"
+    fi
+
+    local stem="${file%.log}"
+    local dest="$LOG_DIR/${stem}-${now_stamp}.log"
+    mv "$path" "$dest"
+    write_state "$file" "$now_epoch"
+    log "rotated $file -> $(basename "$dest") ($reason)"
+    gzip "$dest"
+    log "compressed $(basename "$dest")"
+}
+
+trim_to_budget() {
+    local -a managed_stems=()
+    local entry sfile
+    for entry in "${SOURCES[@]}"; do
+        sfile="${entry%%:*}"
+        managed_stems+=("${sfile%.log}")
+    done
+
+    shopt -s nullglob
+    local -a candidates=()
+    local f base stem ms
+    for f in "$LOG_DIR"/*.log "$LOG_DIR"/*.log.gz; do
+        base=$(basename "$f")
+        if [[ "$base" =~ ^(.+)-[0-9]{8}-[0-9]{4}\.log(\.gz)?$ ]]; then
+            stem="${BASH_REMATCH[1]}"
+            for ms in "${managed_stems[@]}"; do
+                if [[ "$ms" == "$stem" ]]; then
+                    candidates+=("$f")
+                    break
+                fi
+            done
+        fi
+    done
+    shopt -u nullglob
+
+    (( ${#candidates[@]} == 0 )) && return
+
+    local budget_bytes=$(( MAX_TOTAL_MB * 1048576 ))
+    local total=0
+    for f in "${candidates[@]}"; do
+        total=$(( total + $(stat -c %s "$f") ))
+    done
+
+    local -a sorted
+    mapfile -t sorted < <(stat -c '%Y	%n' "${candidates[@]}" | sort -n | cut -f2-)
+
+    local size
+    for f in "${sorted[@]}"; do
+        (( total <= budget_bytes )) && break
+        size=$(stat -c %s "$f")
+        rm -f "$f"
+        total=$(( total - size ))
+        log "deleted $(basename "$f") (total exceeded ${MAX_TOTAL_MB}MB)"
+    done
+}
+
+for entry in "${SOURCES[@]}"; do
+    rotate_if_needed "${entry%%:*}" "${entry##*:}"
+done
+
+trim_to_budget

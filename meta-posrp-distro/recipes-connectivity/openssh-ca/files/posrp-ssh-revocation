@@ -1,0 +1,18 @@
+#!/bin/sh
+# Ensure a valid (possibly empty) KRL exists at /data/persist/ssh_revoked_keys.
+# sshd's RevokedKeys directive points there; a missing or malformed KRL makes
+# sshd reject every pubkey auth, which would brick remote access.
+set -eu
+
+PERSIST_DIR=/data/persist
+KRL=$PERSIST_DIR/ssh_revoked_keys
+
+if [ -f "$KRL" ]; then
+    exit 0
+fi
+
+mkdir -p "$PERSIST_DIR"
+: > "$KRL.spec"
+ssh-keygen -kf "$KRL" "$KRL.spec"
+rm -f "$KRL.spec"
+chmod 0644 "$KRL"

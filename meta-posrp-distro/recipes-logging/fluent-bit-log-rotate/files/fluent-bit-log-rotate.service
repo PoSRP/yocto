@@ -1,0 +1,6 @@
+[Unit]
+Description=Rotate and trim Fluent Bit log files
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/fluent-bit-log-rotate

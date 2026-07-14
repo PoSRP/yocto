@@ -1,0 +1,12 @@
+services:
+  build:
+    build:
+      context: .
+    volumes:
+      - .:/workspace
+    cpus: "4"
+    mem_limit: 12g
+    stdin_open: true
+    tty: true
+    environment:
+      - GITHUB_ACTIONS

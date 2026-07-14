@@ -1,0 +1,32 @@
+name: Push Yocto caches to S3
+description: >
+  Sync the build's sstate-cache and downloads directories back to the shared
+  S3 bucket so future runs can reuse them. Caller should gate this action on
+  the build step succeeding.
+
+runs:
+  using: composite
+  steps:
+    - name: Push sstate cache to S3
+      shell: bash
+      run: |
+        docker compose run --rm -T build \
+          aws s3 sync /workspace/build/sstate-cache/ s3://yocto-cache/sstate/ \
+            --no-progress --quiet
+
+    - name: Push downloads cache to S3
+      shell: bash
+      run: |
+        docker compose run --rm -T build bash -c "
+          [ -d /workspace/build/downloads/ ] || { echo 'No downloads directory, skipping.'; exit 0; }
+          aws s3 sync /workspace/build/downloads/ s3://yocto-cache/downloads/ \
+            --no-progress --quiet \
+            --exclude '*' \
+            --exclude 'git2/*' \
+            --include '*.tar.gz' \
+            --include '*.tar.bz2' \
+            --include '*.tar.xz' \
+            --include '*.tar.zst' \
+            --include '*.tar.lz4' \
+            --include '*.zip' \
+            --include '*.tgz'"

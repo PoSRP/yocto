@@ -1,0 +1,25 @@
+# Handling caching in github CI workflow
+# We're caching on a MinIO S3 instance
+# If you want to clone this, you're going to have to set up your own
+
+BB_ENV_PASSTHROUGH_ADDITIONS:append = " GITHUB_ACTIONS"
+IS_ARC := "${@ '1' if (d.getVar('BB_ORIGENV', False) or {}).get('GITHUB_ACTIONS') == 'true' else ''}"
+BB_GENERATE_MIRROR_TARBALLS = "${@ '1' if d.getVar('IS_ARC') == '1' else '0'}"
+INHERIT       += "${@ 'own-mirrors' if d.getVar('IS_ARC') == '1' else ''}"
+SOURCE_MIRROR_URL = "${@ 's3://yocto-cache/downloads' if d.getVar('IS_ARC') == '1' else ''}"
+SSTATE_MIRRORS = "${@ \
+  'file://.* s3://yocto-cache/sstate/PATH;downloadfilename=PATH \n' \
+  if d.getVar('IS_ARC') == '1' else '' \
+}"
+
+# The usual conf contents
+
+MACHINE ?= "qemuarm64"
+BB_NUMBER_THREADS = "4"
+PARALLEL_MAKE = "-j 4"
+DISTRO = "posrp-distro"
+CONF_VERSION = "2"
+
+# qemuarm64.conf enables hvc0 getty but we don't expose that virtio console.
+# Scoped to qemuarm64 so orange-pi-zero3 keeps meta-sunxi's ttyS0 default.
+SERIAL_CONSOLES:qemuarm64 = "115200;ttyAMA0"

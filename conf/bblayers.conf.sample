@@ -1,0 +1,22 @@
+POKY_BBLAYERS_CONF_VERSION = "2"
+
+BBPATH = "${TOPDIR}"
+BBFILES ?= ""
+
+BBLAYERS ?= " \
+  ${TOPDIR}/../openembedded-core/meta \
+  ${TOPDIR}/../meta-yocto/meta-poky \
+  ${TOPDIR}/../meta-yocto/meta-yocto-bsp \
+  ${TOPDIR}/../meta-openembedded/meta-oe \
+  ${TOPDIR}/../meta-openembedded/meta-networking \
+  ${TOPDIR}/../meta-openembedded/meta-webserver \
+  ${TOPDIR}/../meta-openembedded/meta-python \
+  ${TOPDIR}/../meta-openembedded/meta-perl \
+  ${TOPDIR}/../meta-arm/meta-arm-toolchain \
+  ${TOPDIR}/../meta-arm/meta-arm \
+  ${TOPDIR}/../meta-sunxi \
+  ${TOPDIR}/../meta-orange-pi-zero3-bsp \
+  ${TOPDIR}/../meta-posrp-distro \
+  ${TOPDIR}/../meta-mender/meta-mender-core \
+  ${TOPDIR}/../meta-mender/meta-mender-qemu \
+"

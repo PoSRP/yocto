@@ -1,0 +1,25 @@
+# meta-orange-pi-zero3-bsp
+
+Board Support Package layer for the Orange Pi Zero 3 (Allwinner H618),
+layered on top of `meta-sunxi`.
+
+## What's in here
+
+- `recipes-kernel/linux/linux-mainline_%.bbappend` - orange-pi-zero3
+  kernel tweaks that apply across kernel versions.
+- `recipes-bsp/u-boot/u-boot_%.bbappend` - U-Boot bbappend for the H618
+  target.
+
+## Dependencies
+
+- `openembedded-core`
+- `meta-sunxi`: base BSP
+
+## Layer info
+
+- `BBFILE_PRIORITY`: `11` (higher than meta-sunxi's default so our overrides win).
+- `LAYERSERIES_COMPAT`: `wrynose`
+
+## License
+
+MIT (see `COPYING.MIT`).

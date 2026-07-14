@@ -1,0 +1,13 @@
+# Yocto build output
+build/
+tmp/
+sstate-cache/
+downloads/
+ccache/
+*.wic
+
+# Editor cruft
+*.swp
+*.swo
+*.bak
+.vscode/

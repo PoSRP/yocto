@@ -1,0 +1,2 @@
+meta-posrp-distro/conf/distro/include/mender-secrets.inc filter=git-crypt diff=git-crypt
+meta-posrp-distro/recipes-connectivity/openssh-ca/files/ssh_user_ca.pub filter=git-crypt diff=git-crypt

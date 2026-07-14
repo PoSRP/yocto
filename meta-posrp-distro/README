@@ -1,0 +1,34 @@
+# meta-posrp-distro
+
+Distribution layer defining `posrp-distro`: a minimal, systemd-based, read-only-rootfs
+embedded Linux with Mender A/B OTA updates.
+Ships `core-image-posrp` as its reference image.
+
+## What's in here
+
+- `conf/distro/posrp-distro.conf` - distro definition (systemd, read-only rootfs,
+  bluetooth + polkit DISTRO_FEATURES, glibc locale).
+- `conf/distro/include/mender.inc` - Mender wiring (server URL, artifact naming,
+  per-machine storage layout).
+- `conf/distro/include/mender-secrets.inc` - git-crypt encrypted tenant token.
+- `recipes-core/images/core-image-posrp.bb` - the image recipe.
+- `recipes-logging/` - Fluent Bit config and a small rotation helper.
+- `recipes-mender/` - customizations on top of upstream Mender (device identity script).
+- `recipes-tests/posrp-tests` - on-device regression check shipped in the image;
+  also driven by the QEMU boot harness in `tests/boot-test.py`.
+
+## Dependencies
+
+- `openembedded-core`
+- `meta-openembedded`
+- `meta-mender`: `meta-mender-core` required; `meta-mender-qemu` for the qemuarm64 build path
+- `meta-sunxi`: when building for the orange-pi-zero3
+
+## Layer info
+
+- `BBFILE_PRIORITY`: `7`
+- `LAYERSERIES_COMPAT`: `wrynose`
+
+## License
+
+MIT (see `COPYING.MIT`).

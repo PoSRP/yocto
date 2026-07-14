@@ -1,0 +1,313 @@
+#!/bin/bash
+
+# Regression checks for core-image-posrp.
+# Exits 0 if all checks pass, 1 otherwise.
+
+set -u
+
+# Detect machine from DT compatible.
+_DT_COMPAT=$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null)
+case "$_DT_COMPAT" in
+    *allwinner*|*xunlong*)   MACHINE=orange-pi-zero3 ;;
+    *dummy-virt*|*qemu*)     MACHINE=qemuarm64 ;;
+    *)                       MACHINE=unknown ;;
+esac
+echo "machine=$MACHINE (compatible: $_DT_COMPAT)"
+echo
+
+PASS=0
+FAIL=0
+
+run() {
+    local desc="$1" cmd="$2" want="$3"
+    local out
+    out=$(eval "$cmd" 2>&1) || true
+    if printf '%s' "$out" | grep -qF -- "$want"; then
+        printf 'pass  %s\n' "$desc"
+        PASS=$((PASS + 1))
+    else
+        printf 'FAIL  %s\n' "$desc"
+        printf '      want: %s\n' "$want"
+        printf '      got:  %s\n' "$(printf '%s' "$out" | tr '\n' '|')"
+        FAIL=$((FAIL + 1))
+    fi
+}
+
+echo "[distro]"
+run 'rootfs read-only' \
+    'touch /rw-test 2>&1 || echo READONLY' \
+    'READONLY'
+run '/data mounted rw' \
+    "awk '\$2==\"/data\"{print \$4}' /proc/mounts" \
+    'rw'
+run 'VERSION_ID set' \
+    '. /etc/os-release && echo V=$VERSION_ID' \
+    'V='
+
+echo
+echo "[mender]"
+run 'mender-authd active' \
+    'systemctl is-active mender-authd' \
+    'active'
+run 'mender-updated active' \
+    'systemctl is-active mender-updated' \
+    'active'
+run 'identity emits hostname' \
+    '/usr/share/mender/identity/mender-device-identity' \
+    'hostname='
+run 'identity emits hardware_id' \
+    '/usr/share/mender/identity/mender-device-identity' \
+    'hardware_id='
+run 'artifact matches VERSION_ID' \
+    '. /etc/os-release && mender-update show-artifact | grep -q "$VERSION_ID" && echo MATCH' \
+    'MATCH'
+
+echo
+echo "[fluent-bit]"
+run 'fluent-bit active' \
+    'systemctl is-active fluent-bit' \
+    'active'
+run 'yaml config exists' \
+    'test -f /etc/fluent-bit/fluent-bit.yaml && echo OK' \
+    'OK'
+
+# Wait 2*interval + slack. On real hardware the disk input's first record lands somewhere between
+# the first and second tick.
+_interval=$(awk '/interval_sec:/{print $2}' /etc/fluent-bit/fluent-bit.yaml | sort -n | tail -n 1)
+_wait=$((_interval * 2 + 5))
+printf '(sleep %ss to let fluent-bit inputs flush at least twice)\n' "$_wait"
+sleep "$_wait"
+
+run 'kernel.log captured'         'test -s /data/log/kernel.log && echo HAVE'         'HAVE'
+run 'mem.log captured'            'test -s /data/log/mem.log && echo HAVE'            'HAVE'
+run 'cpu.log captured'            'test -s /data/log/cpu.log && echo HAVE'            'HAVE'
+run 'disk.log captured'           'test -s /data/log/disk.log && echo HAVE'           'HAVE'
+run 'mender-authd.log captured'   'test -s /data/log/mender-authd.log && echo HAVE'   'HAVE'
+run 'mender-updated.log captured' 'test -s /data/log/mender-updated.log && echo HAVE' 'HAVE'
+run 'log-rotate timer enabled'    'systemctl is-enabled fluent-bit-log-rotate.timer'  'enabled'
+
+echo
+echo "[tools]"
+for _t in lsusb i2cdetect gpioinfo ps ip htop less file tree lsof jq nano strace tcpdump; do
+    run "$_t present" "command -v $_t >/dev/null && echo OK" 'OK'
+done
+
+echo
+echo "[journal]"
+# Baseline known-noise that shows up on every supported machine.
+_KNOWN='cacheinfo.*Unable to detect cache hierarchy'
+_KNOWN="${_KNOWN}|Memory resource size exceeds max for 32 bits"
+_KNOWN="${_KNOWN}|Failed to open nftables netlink socket"
+if [ "$MACHINE" = "orange-pi-zero3" ]; then
+    # posrp-root-password.service is allowed to fail in default-password mode
+    if [ "$(systemctl is-active posrp-root-password.service 2>/dev/null || true)" = "failed" ]; then
+        _KNOWN="${_KNOWN}|posrp-root-password.service: Failed with result"
+        _KNOWN="${_KNOWN}|Failed to start Provision or restore persistent root password"
+    fi
+    _KNOWN="${_KNOWN}|KASLR disabled due to lack of seed"
+    _KNOWN="${_KNOWN}|Static allocation of GPIO base is deprecated"
+    _KNOWN="${_KNOWN}|pinctrl.*request\\(\\) failed for pin"
+    _KNOWN="${_KNOWN}|pinctrl.*could not request pin"
+    _KNOWN="${_KNOWN}|pinctrl.*status -517"
+    _KNOWN="${_KNOWN}|Error applying setting, reverse things back"
+    _KNOWN="${_KNOWN}|sun6i-spi.*Failed to request .X DMA channel"
+    _KNOWN="${_KNOWN}|usb_phy_generic.*dummy supplies not allowed"
+    _KNOWN="${_KNOWN}|host does not support reading read-only switch"
+    _KNOWN="${_KNOWN}|clk: Not disabling unused clocks"
+    _KNOWN="${_KNOWN}|Failed to find module .autofs4."
+    _KNOWN="${_KNOWN}|unit configures an IP firewall"
+    _KNOWN="${_KNOWN}|memfd_create.*without MFD_EXEC"
+    _KNOWN="${_KNOWN}|FAT-fs.*Volume was not properly unmounted"
+    _KNOWN="${_KNOWN}|systemd-networkd-wait-online.*Timeout occurred"
+    _KNOWN="${_KNOWN}|systemd-networkd-wait-online.service: Failed with result"
+    _KNOWN="${_KNOWN}|Failed to start Wait for Network to be Online"
+    # dwmac-sun8i driver logs this on H616/H618 because U-Boot leaves syscon
+    # at 0x11c06 instead of the driver's assumed default 0; the driver still
+    # picks up the right RGMII settings from DT.
+    _KNOWN="${_KNOWN}|dwmac-sun8i .*Current syscon value is not the default"
+    # udev-worker's net_setup_link races against whatever is holding RTNL early
+    # in boot when it tries ETHTOOL_GDRVINFO; the ioctl returns EBUSY and
+    # ID_NET_DRIVER stays unset. Nothing we control triggers it and fixing it
+    # would mean patching systemd's link-config. Accepted as known noise.
+    _KNOWN="${_KNOWN}|.udev-worker.\\[.*\\]: eth[0-9]+: Failed to get driver"
+fi
+
+if [ "$MACHINE" = "qemuarm64" ]; then
+    # CI boots QEMU with `runqemu ... nonetwork`, so no interface ever comes
+    # up and systemd-networkd-wait-online is guaranteed to time out.
+    _KNOWN="${_KNOWN}|systemd-networkd-wait-online.*Timeout occurred"
+    _KNOWN="${_KNOWN}|systemd-networkd-wait-online.service: Failed with result"
+    _KNOWN="${_KNOWN}|Failed to start Wait for Network to be Online"
+fi
+
+# Inline instead of run() so we can print the offending lines on failure.
+_offenders=$(journalctl -b -p warning --no-pager | grep -Ev "$_KNOWN" || true)
+if [ -z "$_offenders" ]; then
+    printf 'pass  no unexpected warnings\n'
+    PASS=$((PASS + 1))
+else
+    _count=$(printf '%s\n' "$_offenders" | grep -c .)
+    printf 'FAIL  no unexpected warnings (%s offender(s))\n' "$_count"
+    printf '%s\n' "$_offenders" | sed 's/^/      | /'
+    FAIL=$((FAIL + 1))
+fi
+
+echo
+echo "[root-password]"
+if [ "$MACHINE" = "orange-pi-zero3" ]; then
+    _rp_state=$(systemctl is-active posrp-root-password.service 2>/dev/null || true)
+    _rp_mounted=no
+    # BusyBox mountpoint(1) only recognizes directory mount points. Read proc instead.
+    awk '$5 == "/etc/shadow" { found=1 } END { exit !found }' /proc/self/mountinfo \
+        && _rp_mounted=yes
+    _rp_hash=$(awk -F: '$1=="root"{print $2}' /etc/shadow)
+    echo "state=$_rp_state mounted=$_rp_mounted"
+
+    case "$_rp_hash" in
+        '$6$'*)
+            printf 'pass  root has SHA-512 hash\n'
+            PASS=$((PASS + 1))
+            ;;
+        *)
+            printf 'FAIL  root has SHA-512 hash (got prefix %s)\n' \
+                "$(printf '%s' "$_rp_hash" | cut -c1-3)"
+            FAIL=$((FAIL + 1))
+            ;;
+    esac
+
+    if [ "$_rp_state" = "active" ] && [ "$_rp_mounted" = "yes" ]; then
+        # Provisioned mode: real password was staged in /data before first boot,
+        # provisioner hashed it into /data/persist/shadow and bind-mounted it.
+        run 'persist file exists' \
+            'test -f /data/persist/shadow && echo OK' 'OK'
+        run 'plaintext override consumed' \
+            '[ ! -e /data/root-password ] && echo OK' 'OK'
+    elif [ "$_rp_state" = "failed" ] && [ "$_rp_mounted" = "no" ]; then
+        # Default password mode: baked hash from EXTRA_USERS_PARAMS in effect,
+        # no /data override staged, provisioner intentionally exited 1.
+        run 'no persist file (default password path)' \
+            '[ ! -e /data/persist/shadow ] && echo OK' 'OK'
+        run 'no plaintext override' \
+            '[ ! -e /data/root-password ] && echo OK' 'OK'
+    else
+        printf 'FAIL  unexpected posrp-root-password state (svc=%s, mounted=%s)\n' \
+            "$_rp_state" "$_rp_mounted"
+        FAIL=$((FAIL + 1))
+    fi
+else
+    printf 'skip  no root password provisioning on this machine\n'
+fi
+
+echo
+echo "[ssh-hardening]"
+if [ "$MACHINE" = "orange-pi-zero3" ]; then
+    run 'sshd active' \
+        'systemctl is-active sshd 2>/dev/null || systemctl is-active ssh 2>/dev/null' \
+        'active'
+    run 'CA pubkey installed' \
+        'test -s /etc/ssh/ssh_user_ca.pub && echo OK' \
+        'OK'
+    run 'KRL persist file exists' \
+        'test -s /data/persist/ssh_revoked_keys && echo OK' \
+        'OK'
+    run 'KRL parses' \
+        'ssh-keygen -Qf /data/persist/ssh_revoked_keys /etc/ssh/ssh_user_ca.pub >/dev/null 2>&1 && echo OK' \
+        'OK'
+    # On read-only-rootfs, sshd runs with SSHD_OPTS='-f /etc/ssh/sshd_config_readonly'
+    # from /etc/default/ssh. Feed those same options to sshd -T so we probe the
+    # config sshd actually uses.
+    _sshdt='. /etc/default/ssh 2>/dev/null; sshd -T ${SSHD_OPTS:-} 2>/dev/null'
+    run 'TrustedUserCAKeys set' \
+        "$_sshdt"' | grep -qi "^trustedusercakeys /etc/ssh/ssh_user_ca.pub$" && echo OK' \
+        'OK'
+    run 'RevokedKeys set' \
+        "$_sshdt"' | grep -qi "^revokedkeys /data/persist/ssh_revoked_keys$" && echo OK' \
+        'OK'
+    run 'PasswordAuthentication off' \
+        "$_sshdt"' | grep -qi "^passwordauthentication no$" && echo OK' \
+        'OK'
+    run 'PermitRootLogin prohibit-password' \
+        "$_sshdt"' | grep -qi "^permitrootlogin prohibit-password$" && echo OK' \
+        'OK'
+else
+    printf 'skip  ssh hardening only applies on hardware\n'
+fi
+
+echo
+echo "[bluetooth]"
+if [ "$MACHINE" = "orange-pi-zero3" ]; then
+    run 'bluetooth.service enabled' \
+        'test "$(systemctl is-enabled bluetooth 2>/dev/null)" = enabled && echo OK' 'OK'
+    # UWE5622 Bluetooth needs an out-of-tree SPRD kernel driver (sprdbt_tty)
+    # plus a SPRD-aware hciattach; neither exists in mainline 6.6 or in bluez
+    # 5.86. Until we bring one in, /sys/class/bluetooth stays empty and
+    # bluetooth.service's ConditionPathIsDirectory keeps it inactive. Gate the
+    # runtime checks so this isn't a permanent noisy failure.
+    if ls /sys/class/bluetooth/hci* >/dev/null 2>&1; then
+        run 'bluetooth.service active' \
+            'test "$(systemctl is-active bluetooth 2>/dev/null)" = active && echo OK' 'OK'
+        run 'controller present' 'timeout 10 bluetoothctl list' 'Controller'
+    else
+        printf 'skip  no BT controller registered (UWE5622 needs SPRD driver + hciattach, TODO)\n'
+    fi
+else
+    printf 'skip  no bluetooth expected on this machine\n'
+fi
+
+echo
+echo "[log-rotate]"
+rm -rf /tmp/lr-logs /tmp/lr-state /tmp/lr.conf
+mkdir -p /tmp/lr-logs /tmp/lr-state
+cat > /tmp/lr.conf <<'EOF'
+LOG_DIR=/tmp/lr-logs
+STATE_DIR=/tmp/lr-state
+MAX_TOTAL_MB=7
+ROTATE_INTERVAL_HOURS=24
+SOURCES=("testlog.log:2")
+EOF
+# Incompressible bytes so the rotated .gz keeps real size.
+dd if=/dev/urandom of=/tmp/lr-logs/testlog.log bs=1M count=3 2>/dev/null
+
+run 'first pass compresses one file' \
+    '/usr/sbin/fluent-bit-log-rotate /tmp/lr.conf 2>&1 | grep -c compressed' \
+    '1'
+run 'one .log.gz exists' \
+    'ls -1 /tmp/lr-logs/testlog-*.log.gz 2>/dev/null | wc -l' \
+    '1'
+run 'rotated .gz is valid' \
+    'gzip -t /tmp/lr-logs/testlog-*.log.gz && echo OK' \
+    'OK'
+
+# Stage three ~3MB copies so the total (~12MB) exceeds the 7MB budget and the
+# two oldest must be trimmed. Backdated so ordering is unambiguous.
+SRC=$(ls -1 /tmp/lr-logs/testlog-*.log.gz | head -n 1)
+cp "$SRC" /tmp/lr-logs/testlog-20200101-0100.log.gz
+cp "$SRC" /tmp/lr-logs/testlog-20200101-0200.log.gz
+cp "$SRC" /tmp/lr-logs/testlog-20200101-0300.log.gz
+touch -d '2020-01-01 01:00' /tmp/lr-logs/testlog-20200101-0100.log.gz
+touch -d '2020-01-01 02:00' /tmp/lr-logs/testlog-20200101-0200.log.gz
+touch -d '2020-01-01 03:00' /tmp/lr-logs/testlog-20200101-0300.log.gz
+
+run 'second pass trims two oldest' \
+    '/usr/sbin/fluent-bit-log-rotate /tmp/lr.conf 2>&1 | grep -c deleted' \
+    '2'
+run 'two .log.gz remain' \
+    'ls -1 /tmp/lr-logs/testlog-*.log.gz 2>/dev/null | wc -l' \
+    '2'
+run 'oldest was trimmed' \
+    '[ ! -e /tmp/lr-logs/testlog-20200101-0100.log.gz ] && echo OK' \
+    'OK'
+run 'newest survived' \
+    '[ -e /tmp/lr-logs/testlog-20200101-0300.log.gz ] && echo OK' \
+    'OK'
+
+rm -rf /tmp/lr-logs /tmp/lr-state /tmp/lr.conf
+
+echo
+if [ "$FAIL" -eq 0 ]; then
+    printf '%s passed, 0 failed\n' "$PASS"
+    exit 0
+else
+    printf '%s passed, %s failed\n' "$PASS" "$FAIL"
+    exit 1
+fi
